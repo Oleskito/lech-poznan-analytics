@@ -740,13 +740,19 @@ def load_batch(conn: psycopg2.extensions.connection, match_dirs: list[Path]) -> 
             seen_players_in_match.add(pid)
             lu = lineup_map.get(pid, {})
             merged_stats = flatten_player_stats(pl.get("stats", []))
+            std_vals = list(build_std_player_tuple(merged_stats))
+            adv_obj = adv_player_by_id.get(pid)
+            # In rare PitchAPI rows (e.g. 7 active subs), /players omits minutes_played
+            # while /advanced/players carries it — backfill instead of leaving NULL.
+            if std_vals[0] is None and adv_obj and adv_obj.get("minutes_played") is not None:
+                std_vals[0] = adv_obj["minutes_played"]
             player_match_rows.append((
                 mid, pid, pl["team_id"],
                 lu.get("is_starter"), lu.get("is_captain"),
                 lu.get("shirt_number"), lu.get("position_id"),
                 lu.get("pitch_x"), lu.get("pitch_y"),
-                *build_std_player_tuple(merged_stats),
-                *parse_player_adv(adv_player_by_id.get(pid)),
+                *std_vals,
+                *parse_player_adv(adv_obj),
             ))
 
         # --- Player halves (/players/halves) ---
@@ -1155,6 +1161,28 @@ def run_dq_checks(conn: psycopg2.extensions.connection) -> int:
         check_zero(
             "xg_buildup <= xg_chain + 0.001 (player)",
             "SELECT COUNT(*) FROM fact_player_match_stats WHERE xg_buildup > xg_chain + 0.001",
+        )
+        check_zero(
+            "Active advanced players have minutes_played populated",
+            "SELECT COUNT(*) FROM fact_player_match_stats WHERE has_advanced_analytics AND minutes_played IS NULL",
+        )
+        check_zero(
+            "Player goals + opponent own goals equal team goals_for",
+            """
+            SELECT COUNT(*) FROM (
+                SELECT t.match_id, t.team_id
+                FROM fact_team_match_stats t
+                LEFT JOIN (
+                    SELECT match_id, team_id, COALESCE(SUM(goals), 0) AS pg
+                    FROM fact_player_match_stats GROUP BY match_id, team_id
+                ) p ON p.match_id = t.match_id AND p.team_id = t.team_id
+                LEFT JOIN (
+                    SELECT match_id, team_id, COALESCE(SUM(own_goals), 0) AS ogs
+                    FROM fact_player_match_stats GROUP BY match_id, team_id
+                ) og ON og.match_id = t.match_id AND og.team_id = t.opponent_team_id
+                WHERE t.goals_for <> COALESCE(p.pg, 0) + COALESCE(og.ogs, 0)
+            ) g
+            """,
         )
         check_zero(
             "Pass network self-loops (from_player_id = to_player_id)",

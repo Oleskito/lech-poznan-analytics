@@ -171,3 +171,17 @@ def test_real_cached_match_m_1IjP5w_parsing() -> None:
     assert parsed["key_passes"] == 7
     assert parsed["sca"] == 20
     assert parsed["sca_foul_drawn"] == 2
+
+
+def test_missing_minutes_in_players_exists_in_advanced_players_regression() -> None:
+    """m_0aqBuJ / p_0Y8lQS had minutes_played=None in /players but 76 in /advanced/players."""
+    match_dir = Path("data/raw/matches/2025_2026/m_0aqBuJ")
+    if not match_dir.exists():
+        pytest.skip("data/raw cache not available")
+
+    pl = json.loads((match_dir / "players.json").read_text(encoding="utf-8"))
+    ap = json.loads((match_dir / "advanced_players.json").read_text(encoding="utf-8"))
+    std_row = next(r for r in pl if r["player"]["id"] == "p_0Y8lQS")
+    adv_row = next(r for r in ap["players"] if r["player"]["id"] == "p_0Y8lQS")
+    assert etl.p_int(etl.flatten_player_stats(std_row["stats"]), "minutes_played") is None
+    assert adv_row["minutes_played"] == 76

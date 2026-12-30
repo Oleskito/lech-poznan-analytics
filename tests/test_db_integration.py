@@ -344,6 +344,119 @@ def test_lech_poznan_match_count_and_no_unnamed_players_except_staff_card(db_con
         assert cur.fetchone()[0] == 7
 
 
+def test_deep_cross_table_reconciliation(db_conn) -> None:
+    """Verify full-match vs halves, goals, fixtures, and minutes consistency."""
+    # No duplicate (season, home_team, away_team) fixtures
+    assert _scalar(
+        db_conn,
+        """
+        SELECT COUNT(*) FROM (
+            SELECT season, home_team_id, away_team_id FROM dim_matches
+            GROUP BY season, home_team_id, away_team_id HAVING COUNT(*) > 1
+        ) t
+        """,
+    ) == 0
+
+    # FirstHalf + SecondHalf shots and xG match full-match stats
+    assert _scalar(
+        db_conn,
+        """
+        SELECT COUNT(*) FROM fact_team_match_stats f
+        JOIN (
+            SELECT match_id, team_id, SUM(shots_total) AS hs
+            FROM fact_team_match_half_stats GROUP BY match_id, team_id
+        ) h ON h.match_id = f.match_id AND h.team_id = f.team_id
+        WHERE f.shots_total IS DISTINCT FROM h.hs
+        """,
+    ) == 0
+    assert _scalar(
+        db_conn,
+        """
+        SELECT COUNT(*) FROM fact_team_match_stats f
+        JOIN (
+            SELECT match_id, team_id, SUM(xg) AS hxg
+            FROM fact_team_match_half_stats GROUP BY match_id, team_id
+        ) h ON h.match_id = f.match_id AND h.team_id = f.team_id
+        WHERE ABS(f.xg - h.hxg) > 0.05
+        """,
+    ) == 0
+
+    # Every goal in dim_matches matches fact_shots (Goal) and player goals + opponent own goals
+    assert _scalar(
+        db_conn,
+        """
+        SELECT COUNT(*) FROM dim_matches m
+        LEFT JOIN (
+            SELECT match_id, COUNT(*) AS sg FROM fact_shots
+            WHERE event_type = 'Goal' GROUP BY match_id
+        ) s ON s.match_id = m.match_id
+        WHERE (m.score_home + m.score_away) <> COALESCE(s.sg, 0)
+        """,
+    ) == 0
+    assert _scalar(
+        db_conn,
+        """
+        SELECT COUNT(*) FROM fact_team_match_stats t
+        LEFT JOIN (
+            SELECT match_id, team_id, COALESCE(SUM(goals), 0) AS pg
+            FROM fact_player_match_stats GROUP BY match_id, team_id
+        ) p ON p.match_id = t.match_id AND p.team_id = t.team_id
+        LEFT JOIN (
+            SELECT match_id, team_id, COALESCE(SUM(own_goals), 0) AS ogs
+            FROM fact_player_match_stats GROUP BY match_id, team_id
+        ) og ON og.match_id = t.match_id AND og.team_id = t.opponent_team_id
+        WHERE t.goals_for <> COALESCE(p.pg, 0) + COALESCE(og.ogs, 0)
+        """,
+    ) == 0
+
+    # Every player in halves exists in full-match player stats
+    assert _scalar(
+        db_conn,
+        """
+        SELECT COUNT(*) FROM (
+            SELECT DISTINCT h.match_id, h.player_id
+            FROM fact_player_half_stats h
+            LEFT JOIN fact_player_match_stats f
+              ON f.match_id = h.match_id AND f.player_id = h.player_id
+            WHERE f.player_id IS NULL
+        ) t
+        """,
+    ) == 0
+
+    # Regression guard: backfilled minutes_played from /advanced/players (was 7 NULLs)
+    assert _scalar(
+        db_conn,
+        "SELECT COUNT(*) FROM fact_player_match_stats WHERE has_advanced_analytics AND minutes_played IS NULL",
+    ) == 0
+
+    # NULL != 0 preserved for empty yellow_cards strings in /stats
+    assert _scalar(db_conn, "SELECT COUNT(*) FROM fact_team_match_stats WHERE yellow_cards IS NULL") == 83
+
+    # Documented upstream PitchAPI baselines (fail only on unexpected regressions)
+    assert _scalar(
+        db_conn,
+        """
+        SELECT COUNT(*) FROM dim_matches m
+        LEFT JOIN (
+            SELECT match_id, COUNT(*) AS eg FROM fact_events
+            WHERE event_type = 'goal' GROUP BY match_id
+        ) e ON e.match_id = m.match_id
+        WHERE (m.score_home + m.score_away) <> COALESCE(e.eg, 0)
+        """,
+    ) <= 4
+    assert _scalar(
+        db_conn,
+        """
+        SELECT COUNT(*) FROM fact_team_match_stats t
+        LEFT JOIN (
+            SELECT match_id, team_id, COUNT(*) AS sc FROM fact_shots
+            WHERE NOT is_own_goal GROUP BY match_id, team_id
+        ) s ON s.match_id = t.match_id AND s.team_id = t.team_id
+        WHERE t.shots_total IS DISTINCT FROM COALESCE(s.sc, 0)
+        """,
+    ) <= 5
+
+
 def test_etl_reload_is_idempotent(db_conn) -> None:
     match_dir = Path("data/raw/matches/2025_2026/m_1IjP5w")
     if not match_dir.exists():
