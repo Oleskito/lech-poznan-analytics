@@ -8,7 +8,7 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-lech_user}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-lech_password}
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "${POSTGRES_PORT:-5433}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./db/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
