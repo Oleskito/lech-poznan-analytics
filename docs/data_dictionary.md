@@ -71,3 +71,17 @@ Skierowane krawędzie `from_player_id -> to_player_id` z liczbą podań `passes`
 
 ### `fact_team_heatmaps` & `fact_player_heatmaps`
 Rzadka siatka `16×12` (`cell_x` `0..15`, `cell_y` `0..11`, puste komórki nie są zapisywane) z liczbą `actions`. Domyślna orientacja `frame='acting_ltr'` oznacza, że `cell_x = 0` to zawsze własna bramka, a `cell_x = 15` bramka rywala (co pozwala porównywać mecze domowe i wyjazdowe). `side` to `home` lub `away`.
+
+---
+
+## Znane anomalie źródłowe (Data caveats z 468 meczów Ekstraklasy)
+- **7 rekordów `Unknown (<id>)` w `dim_players`:** występują wyłącznie w `fact_events` (`0` wierszy w `fact_player_match_stats` i `fact_shots`). 6 to bezimienne żółte kartki (sztab/ławka), a `p_3g5SiT` to wspólne ID po stronie PitchAPI dla 5 goli/samobójów i 2 kartek w 90' bez nazwiska.
+- **83 puste `yellow_cards` (`""`) w `/stats`:** mapowane na `NULL` (nigdy `0`). W 4 z tych przypadków w `/events` było faktycznie 1–2 żółte kartki — dlatego w widokach analitycznych kartki bierzemy z `fact_events`.
+- **7 uzupełnionych `minutes_played`:** w `/players` brakowało minut dla 7 aktywnych rezerwowych (17–94 min), ale były obecne w `/advanced/players` → `src/etl.py` wykonuje bezpieczny backfill (`COALESCE`).
+- **`stats.xg` vs `SUM(shots.xg)`:** średnia różnica bezwzględna `0.0322`, maks. `0.5800` (`m_1VgAIj`, Cracovia `1.43` vs `2.01`) — wynik nieaddytywnego łączenia szybkich dobitek w tej samej akcji w oficjalnym modelu `xG`.
+- **Pozostałe drobne rozbieżności po stronie API:**
+  - `SUM(player.sca)` vs `team.sca - team.sca_foul_drawn`: 3 różnice na 936 wierszy (`m_4dDi0b`, `m_47AlxF`, `m_2r3lXN`),
+  - liczba goli w `/events` vs wynik: 4 mecze (`fact_shots` z `event_type='Goal'` oraz `player.goals + opponent own_goals` zgadzają się w **100%**),
+  - `stats.shots_total` vs `COUNT(fact_shots)`: 5 meczów (`±1` strzał),
+  - `adv_actions` vs suma komórek `heatmaps`: 8 drużyn (`±1..16` akcji),
+  - `fact_pass_network_edges`: 410 pętli własnych (`from_player_id = to_player_id`, odfiltrowane w `vw_pass_network_clean`).
